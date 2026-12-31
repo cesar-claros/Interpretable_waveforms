@@ -1,0 +1,75 @@
+"""Scientific checks for the single-job analysis, using synthetic data only."""
+
+import numpy as np
+import pytest
+
+from scripts.analyze_fold import factorize, metric_rows, pair_atoms
+from scripts.fold_replay import assignments, load_windows, residual
+
+
+def test_signed_fft_matches_exhaustive_neighbors():
+    rng = np.random.default_rng(6)
+    x = rng.normal(size=(19, 4, 28))
+    atoms = rng.normal(size=(6, 4, 14))
+    atoms /= np.linalg.norm(atoms, axis=(1, 2), keepdims=True)
+    x[0, :, :14] = 2 * atoms[3]
+    x[1, :, 14:] = 3 * atoms[1]
+    x[-1] = 0
+    patches = np.lib.stride_tricks.sliding_window_view(x[:-1], 14, axis=-1)
+    gram = np.einsum("bclw,kcw->bkl", patches, atoms)
+    score = gram / np.sqrt((patches**2).sum((1, 3)))[:, None, :]
+    winners, lags = np.divmod(score.reshape(len(score), -1).argmax(1), 15)
+    ids, chosen = assignments(x, atoms)
+    np.testing.assert_array_equal(ids[:-1], winners)
+    np.testing.assert_allclose(
+        chosen[:-1], np.stack([p[:, t] for p, t in zip(patches, lags)])
+    )
+    assert (lags[0], lags[1], ids[-1]) == (0, 14, -1)
+
+
+def test_pairing_preserves_polarity_and_reports_lag():
+    a = np.zeros((2, 2, 15))
+    a[0, 0, 7] = 1
+    a[1, 1, 5] = -1
+    b = np.zeros_like(a)
+    b[1, 0, 3] = 1
+    b[0, 1, 6] = -1
+    pairs = pair_atoms(a, b)
+    assert [(i, j, lag) for i, j, _, lag in pairs] == [(0, 1, 4), (1, 0, -1)]
+    np.testing.assert_allclose([p[2] for p in pairs], 1)
+    assert pair_atoms(a[:1], -a[:1])[0][2] < 1e-10
+
+
+def test_rank_one_approximation_and_empty_update():
+    a = np.zeros((2, 2, 4))
+    a[0, 0, 1], a[0, 1, 3] = -4, 3
+    a[1, 0, 0] = 2
+    u, t, e = factorize(a)
+    assert u[0, 0] > 0 and t[0, 1] < 0
+    np.testing.assert_allclose(e[:, 0], [0.64, 1])
+    target = u[:, :, None] * t[:, None, :]
+    np.testing.assert_allclose(np.sum((a - target) ** 2, axis=(1, 2)), [9, 0])
+    updated = target / np.linalg.norm(target, axis=(1, 2), keepdims=True)
+    a[1] = 0
+    np.testing.assert_allclose(residual(updated, a, True), 0, atol=1e-12)
+    np.testing.assert_allclose(residual(updated, a, False), [0.4, 0])
+
+
+def test_metric_rows_use_class_recall():
+    y = np.array([0, 0, 0, 1, 2])
+    p = np.eye(3)[[0, 0, 0, 2, 2]][:, None, :]
+    rows, matrices = metric_rows(y, p, ["raw"], ["a", "b", "c"])
+    assert rows[0]["balanced_accuracy"] == pytest.approx(2 / 3)
+    assert rows[0]["accuracy"] == 0.8
+    assert matrices["raw"][1, 2] == 1
+
+
+def test_replay_only_accepts_adjacent_tiles(tmp_path):
+    x = np.broadcast_to(np.arange(4, dtype="f")[:, None, None], (4, 24, 1000))
+    np.savez(tmp_path / "case.npz", x=x, start_s=np.array([0, 5, 15, 20]))
+    cfg = {"channels": 24, "atom_ms": 1000, "window_zscore": False}
+    a = load_windows(tmp_path, "case", np.array([0, 15]), cfg)
+    assert a.shape == (10, 24, 400)
+    np.testing.assert_equal(a[2, 0], np.repeat([0, 1], 200))
+    with pytest.raises(ValueError, match="missing"):
+        load_windows(tmp_path, "case", np.array([5]), cfg)

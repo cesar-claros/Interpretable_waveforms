@@ -6,6 +6,8 @@ import pytest
 from iwaves.__main__ import main
 from iwaves.data import blocks, cohort, schedule, selection, windows
 from iwaves.report import collect, report
+from scripts.analyze_fold import load_job, tables
+from scripts.fold_replay import replay
 
 
 def synthetic(path, per_class=6):
@@ -89,6 +91,20 @@ def test_end_to_end(tmp_path):
         "128",
     ]
     main(["run", *args, "--job", "0"])
+    job = out / "job-000"
+    info, fits, metrics, _ = load_job(job)
+    assert len(metrics) == 9 and all(row["n"] == 9 for row in metrics)
+    assert all(row["next_estimate"] is None for row in tables(info, fits)[0])
+    replay(job, root, info, fits)
+    convergence, atoms, pairs = tables(info, fits)
+    assert (len(convergence), len(atoms), len(pairs)) == (12, 48, 12)
+    for fit in fits:
+        for key in ("spatial", "rank1"):
+            assert fit["support"][key].sum() == 30 * len(fit["dictionary"])
+            assert np.isfinite(fit["residual"][key]).all()
+    info["config"]["signals"] = "invalid"
+    with pytest.raises(ValueError, match="fingerprint mismatch"):
+        replay(job, root, info, fits)
     with pytest.raises(FileNotFoundError):
         report(out)
     main(["run", *args, "--job", "1"])

@@ -67,6 +67,21 @@ python -m iwaves report --out "$OUT"
 
 For another scheduler, run `python -m iwaves run --job "$TASK_ID" "${args[@]}"` once per zero-based job. The job number is repeat × folds + outer fold. Each job fits both directions and all model arms. `--device cpu` is available for small checks. Jobs refuse to overwrite an existing job directory. Move any incomplete directory aside before retrying. Keep versions, source, inputs and settings fixed across the array. The report checks configuration, sampled-signal fingerprints, probabilities and one prediction per recording per repeat.
 
+## Inspect one completed job
+
+Use [analyze_fold.py](scripts/analyze_fold.py) before the rest of the array finishes. The script and its two sibling modules run on CPU with NumPy, SciPy and Matplotlib. In a standalone analysis environment, install `numpy>=1.26`, `scipy>=1.10` and `matplotlib>=3.7`. In a training environment the optional `analysis` extra supplies the plotting packages. Run from this checkout and use a fresh private destination.
+
+```bash
+python scripts/analyze_fold.py --run "$OUT" --job 0 \
+  --out "$OUT/analysis-000" --data "$DATA"
+```
+
+`OUT` is the run directory containing `job-000`. Omit `--data` for a report using only the saved job. Open `analysis-000/index.html` locally and keep the generated directory together. For a different fold, change both the job number and the destination. All fitted dictionaries and predictions remain unchanged.
+
+- **Waveforms.** Browse paired channel traces with the sign and original time axes preserved. Dashed lines give the best rank-one approximation to each full atom. The separate rank-one bank was learned independently. One-to-one matching maximizes total signed correlation over all valid relative delays with zero padding and global norms. A weak match may be forced. Atom numbers are one-based within a fit and dictionary. Use `atoms.csv` for zero-based indices, energy fractions, counts and channel summaries. `pairs.csv` records match scores and delays.
+- **Convergence.** `convergence.csv` has the recorded mean squared atom movement at each pass for every bank in both directions. This quantity measures update size and cannot certify a minimum. Supplying `--data` enables an independent estimate of the next full and rank-one update. It checks the sampled signal fingerprint, recomputes signed cosine assignments in float64 by FFT and accumulates updates on dictionary-training recordings only. An independent readout count check uses one file per fit. Near-ties can differ from the original float32 GPU assignments. The estimated step and per-atom contributions are diagnostics, separate from the training history.
+- **Held-out predictions.** The script verifies disjoint roles, swapped training halves, test order, unit norms, the rank constraint and the saved probabilities reconstructed from both readouts. `metrics.csv` and `confusion.csv` describe this fold only. Use the full repeated evaluation for comparisons across methods.
+
 ### What to inspect
 
 * `summary.json` gives means, individual repeats, paired differences and conditional intervals. Each `job-*/predictions.npz` gives test indices and scores ordered by recording, model, class. The orders are in `complete.json`.
