@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "interpretable-waveforms"
+version = "0.1.0"
+description = "Recording-level bag-of-waves experiments for bipolar EEG"
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.26", "scikit-learn>=1.5", "torch>=2.4"]
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+
+[tool.setuptools]
+packages = ["iwaves"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]

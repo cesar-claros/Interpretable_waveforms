@@ -1,0 +1,12 @@
+# Source-only repository. Keep all data and model artifacts elsewhere.
+*
+!*/
+!/.gitignore
+!/README.md
+!/pyproject.toml
+!iwaves/*.py
+!tests/*.py
+!scripts/*.py
+!scripts/*.sh
+.venv/
+__pycache__/

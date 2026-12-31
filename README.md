@@ -1,0 +1,79 @@
+# Interpretable Waveforms
+
+Can the timing of a waveform across bipolar EEG channels help classify a whole recording beyond how often that waveform appears? This pilot compares interpretable bag-of-waves representations on identical signal blocks and held-out recordings. A label describes a recording. Individual matches are candidate motifs, with no event labels or event detection scores.
+
+## Method
+
+[Cano Achuri et al.](https://doi.org/10.1088/1741-2552/ae4d8c) learned class-specific shift-invariant waveform dictionaries from single-channel EEG. See the [authors' implementation](https://github.com/ajbrockmeier/bowaves-mice-genotyping). [Papastathopoulos-Katsaros et al.](https://arxiv.org/abs/2607.22508) extended the method to regional and spatial waveforms and explored transitions between tokens. This independent implementation adapts the approaches to short, bipolar recordings with three classes. It uses fewer atoms, a common linear classifier and unigram counts. Regional averaging, common average referencing, n-grams and the preprint's random forest are outside this pilot.
+
+1. Start with 24 ordered bipolar channels at 200 Hz. Take only accepted five-second tiles. Form disjoint pairs of adjacent tiles within each continuous run. Choose one ten-second block from each of 60 strata of eligible blocks, fixed by recording key and seed. Use the same ten minutes for all methods and repeats. A gap never enters a match.
+2. Use nonoverlapping two-second windows. For every channel, find the atom and shift maximizing **signed cosine similarity** over 201 valid offsets of a one-second waveform. For spatial models a single atom and shift cover all channels. Silent windows have no vote. Use 15 full assignment and update passes with a fixed seed. Each centroid is the normalized weighted mean of its aligned raw patches. Larger patches can contribute more to an update even with cosine matching.
+3. Use five stratified outer folds repeated three times. Keep each verified group together at both split levels. Within each outer training fold, fit dictionaries on half A, then fit feature transforms and classifiers on half B. Swap A and B, refit everything, and average the two probability vectors for each held-out recording. This trades training size for separation between dictionary learning and classification. Each feature space has its own classifier.
+4. The shared and spatial dictionaries use inverse class-frequency weights in initialization and updates, with the same number of windows per recording. This use of training labels is supervised sampling. Use `--uniform-dictionary` for a label-blind shared or spatial dictionary. The class-specific reference always uses its training labels. All classifiers are L2 multinomial logistic regression with `C=1` and balanced class weights learned on their own training half. Test prevalence is untouched.
+5. Each count vector is a document. Fit smoothed TF-IDF on classifier training recordings only and L2-normalize. In two-block models normalize each block first, then normalize the concatenation. Standardize continuous baseline features using classifier training statistics. Model probabilities are scores under class weighting and should be validated before calibration-sensitive use.
+
+### Comparisons
+
+| Output | Features at default settings | Question |
+|---|---|---|
+| `class_banks` | 3 × 8 temporal atoms, pooled over channels. One vote per class dictionary per channel-window, concatenated | How well does the class-specific reference transfer? |
+| `pooled` | 24 counts from one shared temporal dictionary | What does waveform frequency alone explain? |
+| `coincidence` | 24 pooled counts and 24 coincidence counts | **Primary comparison against pooled**. Does cross-channel timing help? |
+| `shifted` | Same features after a different circular time shift per channel | Does the gain survive destruction of alignment? |
+| `localized` | 24 channels × 24 atoms from the same shared dictionary | Does location help despite the larger readout? |
+| `spatial` | 24 full 24 × 200 templates, 24 counts | Is one common multichannel match useful? |
+| `rank1` | 24 spatial vectors times temporal waveforms, 24 counts | Does constraining each aligned mean to its leading singular component help? |
+| `spectrum` | Channel-wise log relative power in 1–4, 4–8, 8–13, 13–30 Hz bands | Are simple spectral features competitive? |
+| `nuisance` | Optional predeclared numeric covariates alone | How much can acquisition and cohort differences explain? |
+
+A coincidence is one unordered pair of derivations with **no common electrode** matching the same signed atom within ten samples (50 ms) in the same analysis window. The count is accumulated by atom. It tolerates small delays without learning a separate waveform for each channel. Reversed polarities and matches straddling window boundaries may be missed. A shared source, procedure or artifact may still drive several derivations. The shifted control preserves each channel's counts and moves its tokens and offsets together. Use it as a negative control. A permutation test would require repeated randomizations and refitting.
+
+The primary endpoint is the difference in **balanced accuracy** between `coincidence` and `pooled`. Pool held-out predictions across folds once per repeat, then average repeat metrics. Also report macro F1, class recall and confusion matrices (true rows, predicted columns). Paired 95% percentile intervals resample whole split units with all their repeats together, conditional on fitted predictions. They omit retraining variability. Other contrasts are exploratory. Freeze settings before scoring. Additional tuning requires an inner selection loop with all learned steps refit, or fresh validation data.
+
+## Private input
+
+Keep source data, linkage, markers, labels, models, predictions and logs **outside this checkout**. The source tree contains synthetic tests only. Input consists of the following files in a private directory.
+
+* `schema.json` has `rate_hz` equal to 200 and `channels` as a list of 24 ordered, consistently capitalized `A-B` names. Put the two additional midline derivations last for the 22-channel comparison.
+* `manifest.csv` has one `id,label` row per recording. Use anonymous keys with letters, digits, dashes or underscores. Optional `cov_` columns contain finite numeric nuisance features for a separate baseline. Keep all outcomes, free text and identifiers out of those columns.
+* `<id>.npz` contains `x` (float32, accepted tiles × 24 × 1000), `start_s` (integer original times on the five-second grid), and optional boolean `loud` and `procedure` arrays of equal length. No pickles.
+* A separate verified `id,group` CSV links recordings to anonymous patient keys. Use `--groups "$GROUPS_CSV"`. If linkage is unavailable, replace this option with `--recording-only` for exploratory estimates that may share patients across folds.
+
+The optional [export bridge](scripts/export_reviewed.py) runs in the existing private preprocessing environment with its `preprocess` module on `PYTHONPATH`. It needs the reviewed run JSON, recording CSV and windows Parquet. Use `--audit "$AUDIT" --raw "$RAW" --out "$DATA"` and optionally `--eda "$EDA"` for the nuisance baseline and procedure flags. `--preview` in place of `--raw` creates an index for `plan` only. No private modules are needed on the training cluster once exported. Other datasets can supply the input contract directly.
+
+## Running on a GPU cluster
+
+Start in the repository root with a PyTorch environment suitable for the compute node. Keep the cluster's compatible PyTorch build. Install the remaining dependencies from [pyproject.toml](pyproject.toml). The core can run directly from the checkout.
+
+```bash
+python -m pip install -e '.[test]'
+python -m pytest -q
+python -m iwaves plan --data "$DATA" --groups "$GROUPS_CSV"
+```
+
+The tests compare the batched matcher against explicit patches on CPU and on CUDA when available. Run them on a GPU allocation to exercise both. Run one outer fold before launching the rest. On Slurm, use private absolute paths visible on the compute nodes, set site options as needed, and optionally export `SIF` for a prepared Apptainer image. The example assumes an activated environment if `SIF` is unset.
+
+```bash
+umask 077
+mkdir -p "$OUT/logs"
+args=(--data "$DATA" --groups "$GROUPS_CSV" --out "$OUT")
+sbatch --array=0 --output="$OUT/logs/%A_%a.log" scripts/slurm.sh "${args[@]}"
+# Inspect job-000/complete.json for timings, peak CUDA allocation and versions.
+# Submit after the first job has succeeded using the same configuration.
+sbatch --array=1-14%3 --output="$OUT/logs/%A_%a.log" scripts/slurm.sh "${args[@]}"
+# After all 15 jobs complete
+python -m iwaves report --out "$OUT"
+```
+
+For another scheduler, run `python -m iwaves run --job "$TASK_ID" "${args[@]}"` once per zero-based job. The job number is repeat × folds + outer fold. Each job fits both directions and all model arms. `--device cpu` is available for small checks. Jobs refuse to overwrite an existing job directory. Move any incomplete directory aside before retrying. Keep versions, source, inputs and settings fixed across the array. The report checks configuration, sampled-signal fingerprints, probabilities and one prediction per recording per repeat.
+
+### What to inspect
+
+* `summary.json` gives means, individual repeats, paired differences and conditional intervals. Each `job-*/predictions.npz` gives test indices and scores ordered by recording, model, class. The orders are in `complete.json`.
+* `times.npz` gives sampled block starts in seconds. Within each `fit-*/`, `index.npz` gives the three roles, shared tokens and offsets for classifier training rows followed by held-out rows. Recover original time by adding block start, within-block window start and offset divided by 200.
+* `atoms.npz` contains dictionaries and per-iteration squared changes. Class bank indices follow sorted training labels. Each model archive stores its features, transforms and linear coefficients. Review strong matches on held-out traces and compare their context to procedural and artifact markers. Atom numbers have no fixed correspondence across fits.
+* Repeat selected analyses in separate output directories with `--channels 22`, `--mask procedure`, `--mask loud`, `--window-zscore`, `--uniform-dictionary`, `--minutes 5` or `--atom-ms 500`. Change one setting at a time. The mask options remove flagged tiles before sampling. They may change the sampled times. No additional rereferencing or resampling is done.
+
+### GPU strategy
+
+[PyTorch convolution](https://docs.pytorch.org/docs/main/generated/torch.nn.Conv1d.html) computes all dot products against unit atoms. Sliding energies provide the cosine denominator. Batching bounds the score tensor, and only the winning patches are gathered for centroid updates. Reduce `--batch` if necessary. FP32 is the reference. Check GPU agreement with the CPU oracle and record elapsed time before optimizing. [cuML KMeans](https://docs.nvidia.com/cuml/26.10/api/generated/cuml.cluster.KMeans/) would still need a joint search across shifts. [FAISS normalized inner product](https://github.com/facebookresearch/faiss/wiki/MetricType-and-distances) is a candidate for much larger dictionaries if profiling warrants patch indexing and a second reduction over lags. The small recording-level classifier stays on CPU.
