@@ -67,6 +67,30 @@ python -m iwaves report --out "$OUT"
 
 For another scheduler, run `python -m iwaves run --job "$TASK_ID" "${args[@]}"` once per zero-based job. The job number is repeat × folds + outer fold. Each job fits both directions and all model arms. `--device cpu` is available for small checks. Jobs refuse to overwrite an existing job directory. Move any incomplete directory aside before retrying. Keep versions, source, inputs and settings fixed across the array. The report checks configuration, sampled-signal fingerprints, probabilities and one prediction per recording per repeat.
 
+## Finish a run and repeat job 0 for 50 passes
+
+Use [finish_benchmark.sh](scripts/finish_benchmark.sh) once after job 0 has completed, as an alternative to submitting the remaining array. Start in the repository root. Set `DATA` to the private input directory and `OUT` to the original run directory containing `job-000/complete.json`. Use the same container and interpreter as the first job. For a grouped run append `--groups "$GROUPS_CSV"` to each invocation.
+
+Inside an existing GPU session, inspect the plan and then run it.
+
+```bash
+bash scripts/finish_benchmark.sh "$DATA" "$OUT" --dry-run
+bash scripts/finish_benchmark.sh "$DATA" "$OUT"
+```
+
+For batch execution instead, submit **one job** from the cluster shell with the path to the existing image. Make Singularity or Apptainer available on the compute node. The script requests one GPU, four CPUs, 12 GiB of RAM and an hour. Supply site options for your allocation. Keep any grouping file within a visible mount.
+
+```bash
+umask 077
+sbatch --output="$OUT/finish-%j.log" scripts/finish_benchmark.sh --sif "$SIF" "$DATA" "$OUT"
+```
+
+The [driver](scripts/finish_benchmark.py) reads the saved configuration and checks the source and input manifest. A full launch also verifies library versions, GPU availability for CUDA runs, input signal and time fingerprints, and the split assignments. It reuses verified jobs. Each missing job runs in a private temporary directory and moves into place after validation. Retry the same command after interruption. Preserve and move aside any pre-existing incomplete job directory the driver reports.
+
+1. The default schedule fills jobs 1–14 sequentially, leaving job 0 intact. The original repeated evaluation goes to `$OUT/summary.json`.
+2. A separate run starts job 0 again with identical settings, changing only the pass count to 50. Its output is `${OUT}-50steps/job-000/` for an absolute `OUT` without a trailing slash. Each run has its own `logs/` directory.
+3. In the second directory, `convergence.csv` compares each fit and bank with the original, including their final five-pass means and all 50 new updates. `prefix_matches` checks the common history with relative tolerance 1e-5 and absolute tolerance 1e-7. If it fails, inspect the discrepancy before attributing changes to the additional iterations. When Matplotlib is available, `convergence.png` shows both fits of the extended run. Small updates alone cannot certify convergence.
+
 ## Inspect one completed job
 
 Use [analyze_fold.py](scripts/analyze_fold.py) before the rest of the array finishes. The script and its two sibling modules run on CPU with NumPy, SciPy and Matplotlib. In a standalone analysis environment, install `numpy>=1.26`, `scipy>=1.10` and `matplotlib>=3.7`. In a training environment the optional `analysis` extra supplies the plotting packages. Run from this checkout and use a fresh private destination.
