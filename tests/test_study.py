@@ -6,6 +6,7 @@ import pytest
 from iwaves.__main__ import main
 from iwaves.data import blocks, cohort, schedule, selection, windows
 from iwaves.report import collect, report
+from scripts.analyze_benchmark import collect_runs, compare, score_runs
 from scripts.analyze_fold import load_job, tables
 from scripts.fold_replay import replay
 
@@ -116,6 +117,29 @@ def test_end_to_end(tmp_path):
     assert len(result["metrics"]) == 9
     for m in result["metrics"].values():
         assert np.sum(m["repeats"][0]["confusion"]) == 18
+    scores, folds, history, spatial = collect_runs(out, _info)
+    np.testing.assert_array_equal(scores, proba)
+    assert (len(folds), len(history), len(spatial)) == (18, 24, 48)
+    models, _, contrasts, _ = score_runs(_info, scores)
+    for row in models:
+        expected = result["metrics"][row["method"]]["mean"]
+        assert row["balanced_accuracy"] == pytest.approx(expected["balanced_accuracy"])
+    for row in contrasts:
+        expected = result["differences"][row["contrast"]]
+        np.testing.assert_allclose(
+            [row["low"], row["high"]], expected["conditional_95_interval"]
+        )
+    with pytest.raises(ValueError, match="longer"):
+        compare(out, out, _info, None)
+    longer = tmp_path / "longer"
+    args[args.index("--out") + 1] = str(longer)
+    args[args.index("--steps") + 1] = "3"
+    main(["run", *args, "--job", "0"])
+    _, changes, drift = compare(out, longer, _info, root)
+    assert len(changes) == 9 and len(drift) == 12
+    assert max(r["prefix_max_abs"] for r in drift) < 1e-7
+    assert all(r["count_check_L1"] == 0 for r in drift if r["assignments"])
+    assert {r["assignments"] for r in drift} == {None, 9 * 30, 9 * 30 * 24}
     d = out / "job-000" / "fit-0"
     with np.load(d / "index.npz") as s:
         assert not set(s["dictionary"]) & set(s["readout"])
@@ -135,3 +159,5 @@ def test_end_to_end(tmp_path):
     config.write_text(json.dumps(broken))
     with pytest.raises(ValueError):
         report(out)
+    with pytest.raises(ValueError, match="settings"):
+        collect_runs(out, _info)

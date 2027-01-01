@@ -3,6 +3,7 @@
 import numpy as np
 import pytest
 
+from scripts.analyze_benchmark import bootstrap, repeat_consistency
 from scripts.analyze_fold import factorize, metric_rows, pair_atoms
 from scripts.fold_replay import assignments, load_windows, residual
 
@@ -73,3 +74,23 @@ def test_replay_only_accepts_adjacent_tiles(tmp_path):
     np.testing.assert_equal(a[2, 0], np.repeat([0, 1], 200))
     with pytest.raises(ValueError, match="missing"):
         load_windows(tmp_path, "case", np.array([5]), cfg)
+
+
+def test_bootstrap_keeps_groups_repeats_and_methods_together():
+    y = np.array([0, 0, 1, 1, 2, 2])
+    # Each group has one recording per class. The second repeat swaps successes.
+    a = np.array([True, False, True, False, True, False])
+    b = np.array([True, False, False, True, True, False])
+    correct = np.stack([np.column_stack([a, b, ~b]), np.column_stack([~a, b, ~b])])
+    samples = bootstrap(correct, y, [0, 1] * 3, seed=4, draws=200)
+    np.testing.assert_allclose(samples[:, 0], 0.5)
+    np.testing.assert_allclose(samples[:, 1] + samples[:, 2], 1)
+    np.testing.assert_allclose(np.unique(samples[:, 1]), [1 / 3, 0.5, 2 / 3])
+
+
+def test_consistency_counts_unique_recordings():
+    info = {"y": [0, 0, 1], "methods": ["m"], "classes": ["a", "b"]}
+    scores = np.eye(2)[np.array([[0, 1, 0], [0, 0, 0]])][:, :, None, :]
+    rows = repeat_consistency(info, scores)
+    assert rows[0]["correct_in_2"] == rows[0]["correct_in_1"] == 1
+    assert rows[1]["correct_in_0"] == 1

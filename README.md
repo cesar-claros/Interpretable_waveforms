@@ -106,6 +106,21 @@ python scripts/analyze_fold.py --run "$OUT" --job 0 \
 - **Convergence.** `convergence.csv` has the recorded mean squared atom movement at each pass for every bank in both directions. This quantity measures update size and cannot certify a minimum. Supplying `--data` enables an independent estimate of the next full and rank-one update. It checks the sampled signal fingerprint, recomputes signed cosine assignments in float64 by FFT and accumulates updates on dictionary-training recordings only. An independent readout count check uses one file per fit. Near-ties can differ from the original float32 GPU assignments. The estimated step and per-atom contributions are diagnostics, separate from the training history.
 - **Held-out predictions.** The script verifies disjoint roles, swapped training halves, test order, unit norms, the rank constraint and the saved probabilities reconstructed from both readouts. `metrics.csv` and `confusion.csv` describe this fold only. Use the full repeated evaluation for comparisons across methods.
 
+## Analyze all folds and the longer rerun
+
+Run [analyze_benchmark.py](scripts/analyze_benchmark.py) on CPU with the same analysis dependencies. Point `OUT` at the completed original study, `DATA` at the input export, and use a new private destination outside the checkout.
+
+```bash
+python scripts/analyze_benchmark.py --run "$OUT" --extended "${OUT}-50steps" \
+  --out "${OUT}-analysis/all-folds" --data "$DATA"
+```
+
+The script checks the saved probabilities against both classifier fits, the roles and input fingerprints, one test prediction per recording per repeat, and agreement with the original summary when present. Only the original runs enter the repeated estimates. No model is refit.
+
+- `scores.png` shows each repeat and mean balanced accuracy with class recall. `paired.png` shows the prespecified and exploratory differences. The CSVs give fractions, the figures give percentages or percentage points. `models.csv`, `contrasts.csv`, `repeats.csv`, `folds.csv`, `confusion.csv` and `consistency.csv` cover estimates, uncertainty, errors and how many repeats classified each recording correctly. Folds and repeats are one-based, jobs and fits are zero-based.
+- `update_history.csv` and `spatial_atoms.csv` cover the original fits. The latter gives leading singular energy and readout and test counts for each atom, numbered from one within its bank. `convergence.png` overlays the middle half of the original update histories on both extended fits.
+- `job0_convergence.csv` and `job0_predictions.csv` compare the two endpoints on job 0 alone. All settings except the pass count must agree and the shared part of the update history must match within numerical tolerance. Atom cosines use the same index and lag along that path. The assignment change rate compares winning indices, regardless of lag. Shared tokens count channel-windows, full and rank-one tokens count multichannel windows. The optional `--data` enables CPU replay for the latter two banks. If a near-tie changes the saved counts, inspect the discrepancy or omit `--data` to skip multichannel reassignment. Blank values mean the measurement was unavailable.
+
 ### What to inspect
 
 * `summary.json` gives means, individual repeats, paired differences and conditional intervals. Each `job-*/predictions.npz` gives test indices and scores ordered by recording, model, class. The orders are in `complete.json`.
