@@ -1,3 +1,4 @@
+import csv
 import json
 
 import numpy as np
@@ -8,6 +9,7 @@ from iwaves.data import blocks, cohort, schedule, selection, windows
 from iwaves.report import collect, report
 from scripts.analyze_benchmark import collect_runs, compare, score_runs
 from scripts.analyze_fold import load_job, tables
+from scripts.compare_steps import compare_runs
 from scripts.fold_replay import replay
 
 
@@ -140,6 +142,56 @@ def test_end_to_end(tmp_path):
     assert max(r["prefix_max_abs"] for r in drift) < 1e-7
     assert all(r["count_check_L1"] == 0 for r in drift if r["assignments"])
     assert {r["assignments"] for r in drift} == {None, 9 * 30, 9 * 30 * 24}
+    baseline = (out / "summary.json").read_bytes()
+    with pytest.raises(ValueError, match="incomplete studies"):
+        compare_runs(out, longer)
+    assert not (longer / "comparison").exists()
+    main(["run", *args, "--job", "1"])
+    extended = report(longer)
+    compare_runs(out, longer, root, native=True)
+    directory = longer / "comparison"
+    assert (directory / "summary.md").is_file()
+    assert (out / "summary.json").read_bytes() == baseline
+
+    def rows(name):
+        with (directory / f"{name}.csv").open() as f:
+            return list(csv.DictReader(f))
+
+    assert len(rows("folds")) == 2 * 9
+    assert len(rows("convergence")) == 2 * 2 * 6
+    assert all(r["prefix_matches"] == "4" for r in rows("banks"))
+    assigned = {
+        r["bank"]: int(r["assignments"]) for r in rows("banks") if r["assignments"]
+    }
+    assert assigned == {
+        "shared": 2 * 18 * 30 * 24,
+        "spatial": 2 * 18 * 30,
+        "rank1": 2 * 18 * 30,
+    }
+    assert len(rows("models")) == 9
+    for row in rows("models"):
+        name = row["method"]
+        short = result["metrics"][name]["mean"]
+        long = extended["metrics"][name]["mean"]
+        assert float(row["balanced_accuracy_delta"]) == pytest.approx(
+            long["balanced_accuracy"] - short["balanced_accuracy"]
+        )
+        if name in ("spectrum", "nuisance"):
+            assert int(row["changed"]) == 0
+            assert float(row["low"]) == float(row["high"]) == 0
+    # A different numerical trajectory still allows a score comparison. Do not
+    # interpret atom indices as a matched continuation for the divergent bank.
+    bank = longer / "job-001" / "fit-1" / "atoms.npz"
+    with np.load(bank) as z:
+        arrays = dict(z)
+    arrays["rank1_delta"][0] += 1
+    np.savez(bank, **arrays)
+    with pytest.raises(ValueError, match="Early trajectory"):
+        compare(out, longer, _info, None, job=1)
+    compare_runs(out, longer)
+    assert "1 of 24 histories differed" in (directory / "summary.md").read_text()
+    [unmatched] = [r for r in rows("convergence") if r["prefix_matches"] == "False"]
+    assert unmatched["bank"] == "rank1" and not unmatched["median_direct_cosine"]
     d = out / "job-000" / "fit-0"
     with np.load(d / "index.npz") as s:
         assert not set(s["dictionary"]) & set(s["readout"])

@@ -223,11 +223,13 @@ def heldout_windows(job, info, data, test):
     return [subset[key] for key in test]
 
 
-def labels_at(job, fi, fit, key, windows):
+def labels_at(job, fi, fit, key, windows, matcher=None):
     n = len(fit["test"])
     if key == "shared":
         with np.load(job / f"fit-{fi}" / "index.npz", allow_pickle=False) as z:
             result = z["tokens"][-n:]
+    elif matcher is not None:
+        result = matcher(windows, fit["banks"][key])
     else:
         result = np.stack(
             [assignments(x.astype(float), fit["banks"][key])[0] for x in windows]
@@ -239,10 +241,11 @@ def labels_at(job, fi, fit, key, windows):
     return result, int(np.abs(counts - actual).sum())
 
 
-def compare(run, extended, base, data):
-    paths = [run / "job-000", extended / "job-000"]
-    _, f0, m0, idx, p0 = check_job(paths[0], base, 0)
-    meta, f1, m1, ix, p1 = check_job(paths[1], base, 0, extended=True)
+def compare(run, extended, base, data, *, job=0, strict_prefix=True, matcher=None):
+    """Match one fold, omitting index-based measures if early updates diverge."""
+    paths = [root / f"job-{job:03}" for root in (run, extended)]
+    _, f0, m0, idx, p0 = check_job(paths[0], base, job)
+    meta, f1, m1, ix, p1 = check_job(paths[1], base, job, extended=True)
     require(np.array_equal(ix, idx), "Test order changed")
     changes = []
     for i, key in enumerate(base["methods"]):
@@ -267,7 +270,10 @@ def compare(run, extended, base, data):
             }
         )
     test = f0[0]["test"]
-    x = heldout_windows(paths[0], base, data, test) if data else None
+    if isinstance(data, dict):  # Already fingerprinted once for all folds.
+        x = [data[key] for key in test]
+    else:
+        x = heldout_windows(paths[0], base, data, test) if data else None
     drift = []
     for fi, (a, b) in enumerate(zip(f0, f1)):
         require(
@@ -276,28 +282,34 @@ def compare(run, extended, base, data):
         )
         for key, d in a["delta"].items():
             e = b["delta"][key]
+            matches = np.allclose(d, e[: len(d)], rtol=1e-5, atol=1e-7)
             require(
-                np.allclose(d, e[: len(d)], rtol=1e-5, atol=1e-7),
+                matches or not strict_prefix,
                 "Early trajectory differs. Check seeds, splits and numerical environment.",
             )
             cos = (a["banks"][key] * b["banks"][key]).sum((1, 2))
             usage = [fit["usage"][key][-len(test) :] for fit in (a, b)]
             freq = [u / np.maximum(u.sum(1, keepdims=True), 1) for u in usage]
             switched, total, error = None, None, None
-            if key == "shared" or (key in ("spatial", "rank1") and data):
+            if matches and (
+                key == "shared" or (key in ("spatial", "rank1") and x is not None)
+            ):
                 (u, ea), (v, eb) = [
-                    labels_at(path, fi, fit, key, x) for path, fit in zip(paths, [a, b])
+                    labels_at(path, fi, fit, key, x, matcher)
+                    for path, fit in zip(paths, [a, b])
                 ]
                 error = ea + eb
                 require(
-                    error == 0,
+                    error == 0 or (not strict_prefix and key != "shared"),
                     f"Replayed counts differ for fit {fi} {key}. Check tokens or near-ties.",
                 )
-                switched, total = np.count_nonzero(u != v), u.size
+                if error == 0:
+                    switched, total = np.count_nonzero(u != v), u.size
             drift.append(
                 dict(
                     fit=fi,
                     bank=key,
+                    prefix_matches=matches,
                     prefix_max_abs=np.abs(d - e[: len(d)]).max(),
                     mean_short=d[-5:].mean(),
                     mean_long=e[-5:].mean(),
@@ -307,9 +319,11 @@ def compare(run, extended, base, data):
                     final_short=d[-1],
                     final_long=e[-1],
                     min_long_pass=e.argmin() + 1,
-                    median_direct_cosine=np.median(cos),
-                    min_direct_cosine=cos.min(),
-                    mean_histogram_tv=0.5 * np.abs(freq[0] - freq[1]).sum(1).mean(),
+                    median_direct_cosine=np.median(cos) if matches else None,
+                    min_direct_cosine=cos.min() if matches else None,
+                    mean_histogram_tv=0.5 * np.abs(freq[0] - freq[1]).sum(1).mean()
+                    if matches
+                    else None,
                     changed=switched,
                     assignments=total,
                     assignment_rate=switched / total if total else None,
@@ -320,16 +334,7 @@ def compare(run, extended, base, data):
     return meta, changes, drift
 
 
-def analyze(run, extended, out, data=None):
-    require(
-        not out.exists()
-        and not out.resolve().is_relative_to(Path(__file__).resolve().parents[1]),
-        "Use a new private output directory outside the checkout",
-    )
-    base = json.loads((run / "job-000" / "complete.json").read_text())
-    scores, folds, history, atoms = collect_runs(run, base)
-    results, repeats, diffs, cm = score_runs(base, scores)
-    long, changes, drift = compare(run, extended, base, data)
+def verify_summary(run, base, results, diffs):
     if (run / "summary.json").exists():
         saved = json.loads((run / "summary.json").read_text())
         for row in results:
@@ -350,6 +355,19 @@ def analyze(run, extended, out, data=None):
                 ),
                 "Paired interval changed",
             )
+
+
+def analyze(run, extended, out, data=None):
+    require(
+        not out.exists()
+        and not out.resolve().is_relative_to(Path(__file__).resolve().parents[1]),
+        "Use a new private output directory outside the checkout",
+    )
+    base = json.loads((run / "job-000" / "complete.json").read_text())
+    scores, folds, history, atoms = collect_runs(run, base)
+    results, repeats, diffs, cm = score_runs(base, scores)
+    long, changes, drift = compare(run, extended, base, data)
+    verify_summary(run, base, results, diffs)
     out.mkdir(mode=0o700, parents=True)
     for name, rows in (
         ("models", results),

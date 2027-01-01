@@ -228,3 +228,55 @@ def render(out, base, long, results, diffs, history, drift):
     scores_plot(out / "scores.png", base, results)
     paired_plot(out / "paired.png", diffs)
     movement_plot(out / "convergence.png", base, long, history, drift)
+
+
+def step_comparison(dest, steps, models, history):
+    """Paired changes for all models and extended trajectories for the main banks."""
+    s, t = steps
+    fig, (ax, curves) = plt.subplots(1, 2, figsize=(13, 6.9))
+    fig.subplots_adjust(left=0.17, right=0.96, top=0.76, bottom=0.17, wspace=0.32)
+    heading(
+        fig,
+        f"Across all folds   /   {s} versus {t} dictionary passes",
+        f"Positive changes favor {t} passes. Bars show paired conditional 95% intervals. Shading shows the middle 50% of fits at each pass.",
+    )
+    style(ax)
+    ax.set_title("Balanced accuracy", loc="left", pad=17, color=INK, weight="bold")
+    ax.axvline(0, color=MUTED, ls="--", lw=1.15)
+    ax.set_ylim(len(models) - 0.5, -0.5)
+    ax.set_yticks(range(len(models)), [LABELS[r["method"]] for r in models], color=INK)
+    for i, row in enumerate(models):
+        mean, low, high = [
+            100 * row[k] for k in ("balanced_accuracy_delta", "low", "high")
+        ]
+        color = {"spatial": BLUE, "rank1": TEAL}.get(row["method"], MUTED)
+        ax.plot([low, high], [i, i], color=color, lw=2.4, solid_capstyle="round")
+        ax.scatter(mean, i, color=color, s=56, ec="white", lw=0.7, zorder=3)
+    ax.set_xlabel(f"{t} minus {s} (percentage points)", color=MUTED, labelpad=12)
+    curves.set_title(
+        "Mean squared change per atom", loc="left", pad=17, color=INK, weight="bold"
+    )
+    style(curves, "y")
+    curves.axvline(s, color=MUTED, ls="--", lw=1.15)
+    curves.set_yscale("log")
+    curves.yaxis.set_minor_locator(NullLocator())
+    curves.set_xlim(1, t)
+    curves.set_xticks(
+        sorted({1, s, t} | {v for v in range(10, t, 10) if min(abs(s - v), t - v) >= 5})
+    )
+    x = np.arange(1, t + 1)
+    for key, color in (("shared", AMBER), ("spatial", BLUE), ("rank1", TEAL)):
+        values = trajectory([r for r in history if r["bank"] == key], t)
+        q1, med, q3 = np.quantile(np.maximum(values, 1e-10), [0.25, 0.5, 0.75], axis=0)
+        curves.fill_between(x, q1, q3, color=color, alpha=0.12)
+        curves.plot(x, med, label=LABELS[key], color=color, lw=2.1)
+    curves.set_xlabel(f"Pass in the {t}-pass run", color=MUTED, labelpad=12)
+    curves.legend(frameon=False, loc="upper right", labelcolor=INK, fontsize=9)
+    fig.text(
+        0.56,
+        0.033,
+        "Lines show medians. Values below 10⁻¹⁰ are plotted at 10⁻¹⁰.",
+        color=MUTED,
+        size=9,
+    )
+    save(fig, dest)

@@ -91,6 +91,39 @@ The [driver](scripts/finish_benchmark.py) reads the saved configuration and chec
 2. A separate run starts job 0 again with identical settings, changing only the pass count to 50. Its output is `${OUT}-50steps/job-000/` for an absolute `OUT` without a trailing slash. Each run has its own `logs/` directory.
 3. In the second directory, `convergence.csv` compares each fit and bank with the original, including their final five-pass means and all 50 new updates. `prefix_matches` checks the common history with relative tolerance 1e-5 and absolute tolerance 1e-7. If it fails, inspect the discrepancy before attributing changes to the additional iterations. When Matplotlib is available, `convergence.png` shows both fits of the extended run. Small updates alone cannot certify convergence.
 
+## Extend 50 passes to all folds
+
+Use this mode once the original study and its separate 50-pass job 0 are complete. Keep `DATA` and `OUT` as before, with `OUT` pointing to the **original** study. In the same GPU container, run the following from the checkout. For grouped splits, include the original `--groups "$GROUPS_CSV"` on both lines.
+
+```bash
+bash scripts/finish_benchmark.sh "$DATA" "$OUT" --all-50 --dry-run
+bash scripts/finish_benchmark.sh "$DATA" "$OUT" --all-50
+```
+
+For Slurm, submit this once from the host **instead of** running the second command above. Use the original image, a private output directory and any site-specific flags. The launcher requests one GPU for one hour. It runs the pending jobs sequentially.
+
+```bash
+umask 077
+sbatch --output="${OUT}-50steps/finish-%j.log" scripts/finish_benchmark.sh \
+  --sif "$SIF" "$DATA" "$OUT" --all-50
+```
+
+The default design has 14 pending jobs, numbered 1–14. The driver checks the original study and all saved extended jobs before training. It preserves the original files and the existing 50-pass job 0. Rerun the same command after interruption to resume. Incomplete job directories must be preserved elsewhere before retrying. Only the pass count changes. The original folds, swapped training roles, sampled windows, seeds, models and settings carry over.
+
+The launcher writes the new study summary to `${OUT}-50steps/summary.json`. Open `${OUT}-50steps/comparison/summary.md` for the paired report and its tables. With Matplotlib installed the report also includes a figure. The job-0-only convergence files at the top level stay intact.
+
+- `models.csv` includes balanced accuracy, macro F1, class recall, labels changed, gains and losses. Changes are longer minus original. The limits are conditional 95% intervals for the paired change in balanced accuracy, using 5,000 whole-unit bootstrap draws across all repeats and methods. `contrasts.csv` reports how each between-model difference changed. CSV metrics are fractions. The report expresses differences in percentage points.
+- `folds.csv`, `repeats.csv`, `confusion.csv` and `timing.csv` give individual results. Aggregate scores pool test predictions within each repeat before averaging across repeats.
+- `banks.csv` and `convergence.csv` compare final five-pass movement for every bank and both fits in every job. The launcher checks the common update history, then replays held-out full and rank-one assignments using the original PyTorch matcher. Shared tokens come from the saved files. Review warnings about early divergence, count discrepancies, changed controls or different hardware. Assignment comparisons exclude unverified fits.
+
+To rebuild just the comparison from completed jobs, use the [comparison module](scripts/compare_steps.py) in the training container. It refreshes the generated comparison files without refitting.
+
+```bash
+python -m scripts.compare_steps --run "$OUT" --extended "${OUT}-50steps" --data "$DATA" --native
+```
+
+For CPU-only analysis with NumPy and SciPy, omit `--native` to use FFT matching. Omit both `--native` and `--data "$DATA"` to skip multichannel assignment replay. The saved model scores and update histories need no raw input.
+
 ## Inspect one completed job
 
 Use [analyze_fold.py](scripts/analyze_fold.py) before the rest of the array finishes. The script and its two sibling modules run on CPU with NumPy, SciPy and Matplotlib. In a standalone analysis environment, install `numpy>=1.26`, `scipy>=1.10` and `matplotlib>=3.7`. In a training environment the optional `analysis` extra supplies the plotting packages. Run from this checkout and use a fresh private destination.

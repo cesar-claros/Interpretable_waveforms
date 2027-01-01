@@ -1,4 +1,4 @@
-"""Finish the original folds, then repeat job zero from scratch for 50 passes."""
+"""Finish the pilot or extend its existing 50-pass job zero to all folds."""
 
 import argparse
 import csv
@@ -15,8 +15,9 @@ import numpy as np
 from sklearn import __version__ as sklearn_version
 
 from iwaves.data import cohort, schedule, selection, windows
-from iwaves.report import report
-from scripts.analyze_fold import load_job, require
+from iwaves.report import collect, report
+from scripts.analyze_benchmark import check_job
+from scripts.analyze_fold import require
 
 REPO = Path(__file__).resolve().parents[1]
 LONG_STEPS = 50
@@ -100,15 +101,8 @@ def check_inputs(data, base, *, dry_run):
 
 def checked_job(path, base, job, steps, split):
     """Require matching metadata, probabilities, role ordering and dictionary histories."""
-    meta, fits, _, _ = load_job(path)
-    require(
-        meta["job"] == job and meta["config"] == dict(base["config"], steps=steps),
-        f"Configuration mismatch in {path}",
-    )
-    require(
-        all(meta[k] == base[k] for k in ("ids", "classes", "y", "groups", "methods")),
-        f"Cohort or model order mismatch in {path}",
-    )
+    expected = dict(base, config=dict(base["config"], steps=steps))
+    _, fits, _, _, _ = check_job(path, expected, job)
     if split is not None:
         a, b, t = split
         ids = np.asarray(base["ids"])
@@ -206,7 +200,54 @@ def compare_histories(short, long, output):
     return rows
 
 
-def finish(data_dir, root, groups=None, dry_run=False):
+def finish_extended(data, root, long, groups, base, splits, dry_run):
+    """Validate both studies before launching any missing extended job."""
+    from scripts.compare_steps import compare_runs
+
+    steps = base["config"]["steps"]
+    require(
+        (long / "job-000" / "complete.json").is_file(),
+        f"Expected the existing {LONG_STEPS}-pass job 0 in {long}",
+    )
+    collect(root)  # Full original coverage, without writing to the original study.
+    pending = []
+    for j, split in enumerate(splits):
+        name = f"job-{j:03}"
+        short = checked_job(root / name, base, j, steps, split)
+        dest = long / name
+        if dest.exists():
+            require(
+                (dest / "complete.json").is_file(),
+                f"Incomplete {dest}. Preserve it elsewhere before retrying.",
+            )
+            saved = checked_job(dest, base, j, LONG_STEPS, split)
+            require(
+                all(
+                    a[k] == b[k]
+                    for a, b in zip(short, saved)
+                    for k in ("dictionary", "readout", "test")
+                ),
+                f"Mismatched training or test roles in {dest}",
+            )
+            print("Reuse", name, "passes", LONG_STEPS)
+        else:
+            require(j > 0, "Missing extended job 0")
+            pending.append(j)
+            print("Run", name, "passes", LONG_STEPS)
+    print(
+        f"Verified all {len(splits)} original jobs. {len(pending)} extended jobs pending."
+    )
+    if dry_run:
+        print("Plan only. Full launch also checks runtime, splits and signals.")
+        return
+    for j in pending:
+        run_one(data, long, groups, base, j, LONG_STEPS, splits[j])
+    report(long)
+    print("Extended benchmark summary", long / "summary.json")
+    compare_runs(root, long, data.root, native=True)
+
+
+def finish(data_dir, root, groups=None, dry_run=False, all_50=False):
     root = root.resolve()
     long = root.with_name(root.name + "-50steps")
     require(
@@ -225,7 +266,8 @@ def finish(data_dir, root, groups=None, dry_run=False):
     print(
         f"Original jobs 0–{total - 1} | {steps} passes | {cfg['channels']} channels | seed {cfg['seed']}"
     )
-    print(f"Separate job 0 | {LONG_STEPS} passes | {long}")
+    scope = "All matched jobs" if all_50 else "Separate job 0"
+    print(f"{scope} | {LONG_STEPS} passes | {long}")
     check_inputs(data, base, dry_run=dry_run)
     splits = (
         [None] * total
@@ -236,6 +278,8 @@ def finish(data_dir, root, groups=None, dry_run=False):
             for split in schedule(data, cfg["folds"], repeat, cfg["seed"])
         ]
     )
+    if all_50:
+        return finish_extended(data, root, long, groups, base, splits, dry_run)
     short = checked_job(initial, base, 0, steps, splits[0])
     plan = [(root, j, steps) for j in range(1, total)] + [(long, 0, LONG_STEPS)]
     for dest, j, count in plan:
@@ -286,5 +330,10 @@ if __name__ == "__main__":
         action="store_true",
         help="Check saved inputs and list jobs without computing fits",
     )
+    parser.add_argument(
+        "--all-50",
+        action="store_true",
+        help="Finish the existing 50-pass study and compare all matched folds. --out points to the completed original study.",
+    )
     args = parser.parse_args()
-    finish(args.data, args.out, args.groups, args.dry_run)
+    finish(args.data, args.out, args.groups, args.dry_run, args.all_50)

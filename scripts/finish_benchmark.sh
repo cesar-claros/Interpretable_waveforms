@@ -8,7 +8,8 @@
 set -euo pipefail
 umask 077
 usage() {
-    echo "Usage: bash scripts/finish_benchmark.sh [--sif IMAGE] DATA EXISTING_RUN [--dry-run] [--groups CSV]"
+    echo "Usage: bash scripts/finish_benchmark.sh [--sif IMAGE] DATA ORIGINAL_RUN [--all-50] [--dry-run] [--groups CSV]"
+    echo "  --all-50  Keep the completed original study and 50-pass job 0. Finish the 50-pass study and compare both."
 }
 if [[ ${1:-} == -h || ${1:-} == --help ]]; then usage; exit 0; fi
 if [[ -n ${SLURM_ARRAY_TASK_ID:-} ]]; then

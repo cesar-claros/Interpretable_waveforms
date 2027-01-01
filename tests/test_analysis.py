@@ -94,3 +94,35 @@ def test_consistency_counts_unique_recordings():
     rows = repeat_consistency(info, scores)
     assert rows[0]["correct_in_2"] == rows[0]["correct_in_1"] == 1
     assert rows[1]["correct_in_0"] == 1
+
+
+def test_paired_step_changes_keep_opposing_repeats_together():
+    from scripts.analyze_benchmark import PAIRS, score_runs
+    from scripts.compare_steps import paired_scores
+
+    methods = sorted({m for pair in PAIRS for m in pair})
+    y = np.repeat(np.arange(3), 4)
+    info = {
+        "methods": methods,
+        "y": y.tolist(),
+        "classes": ["a", "b", "c"],
+        "groups": list(range(len(y))),
+        "config": {"seed": 10},
+    }
+    a = np.broadcast_to(y[None, :, None], (2, len(y), len(methods))).copy()
+    b = a.copy()
+    i = methods.index("coincidence")
+    a[0, :, i] = (y + 1) % 3
+    b[1, :, i] = (y + 1) % 3
+    a[:, :, methods.index("pooled")] = (y[None, :] + 1) % 3
+    scores = [np.eye(3)[p] for p in (a, b)]
+    models, contrasts = paired_scores(
+        info, *scores, [score_runs(info, p) for p in scores]
+    )
+    rows = {r["method"]: r for r in models}
+    timing = rows["coincidence"]
+    assert timing["repeat_1_delta"] == 1 and timing["repeat_2_delta"] == -1
+    assert timing["low"] == timing["high"] == timing["balanced_accuracy_delta"] == 0
+    assert timing["lost"] == timing["gained"] == len(y)
+    assert rows["pooled"]["balanced_accuracy_delta"] == 1
+    assert contrasts[0]["delta"] == contrasts[0]["low"] == contrasts[0]["high"] == -1

@@ -134,3 +134,64 @@ def test_history_prefix_mismatch(tmp_path, capsys):
     assert rows[0]["max_prefix_abs_diff"] == 1
     assert rows[0]["repeat_last5_mean"] == 48
     assert "WARNING" in capsys.readouterr().err
+
+
+def test_all_50_only_schedules_missing_long_jobs(tmp_path, monkeypatch, capsys):
+    from scripts import compare_steps
+
+    root, long = tmp_path / "pilot", tmp_path / "pilot-50steps"
+    cfg = settings()
+    cfg.pop("data")
+    cfg.pop("out")
+    for j in range(15):
+        job = root / f"job-{j:03}"
+        job.mkdir(parents=True)
+        (job / "complete.json").write_text(json.dumps({"config": cfg}))
+    calls = []
+    monkeypatch.setattr(launcher, "check_inputs", lambda *a, **kw: None)
+    monkeypatch.setattr(launcher, "cohort", lambda *a: SimpleNamespace(root=tmp_path))
+    monkeypatch.setattr(launcher, "collect", lambda directory: None)
+    monkeypatch.setattr(
+        launcher,
+        "schedule",
+        lambda d, folds, repeat, seed: range(repeat * folds, (repeat + 1) * folds),
+    )
+
+    def valid(path, base, job, steps, split):
+        assert path.parent == (long if steps == 50 else root)
+        assert split in (job, None)
+        return [{"dictionary": [job], "readout": [job + 1], "test": [job + 2]}] * 2
+
+    monkeypatch.setattr(launcher, "checked_job", valid)
+    monkeypatch.setattr(
+        launcher,
+        "run_one",
+        lambda data, dest, groups, base, j, steps, split: calls.append(
+            (dest, j, steps, split)
+        ),
+    )
+    monkeypatch.setattr(launcher, "report", lambda dest: calls.append(("report", dest)))
+    monkeypatch.setattr(
+        compare_steps,
+        "compare_runs",
+        lambda s, t, data, native: calls.append(("compare", s, t, data, native)),
+    )
+
+    with pytest.raises(ValueError, match="existing 50-pass job 0"):
+        launcher.finish(tmp_path, root, all_50=True)
+    (long / "job-000").mkdir(parents=True)
+    (long / "job-000" / "complete.json").write_text("{}")
+    launcher.finish(tmp_path, root, all_50=True, dry_run=True)
+    output = capsys.readouterr().out
+    assert "14 extended jobs pending" in output and "Run job-000" not in output
+    assert calls == []
+    (long / "job-010").mkdir()
+    with pytest.raises(ValueError, match="Incomplete"):
+        launcher.finish(tmp_path, root, all_50=True)
+    assert calls == []
+    (long / "job-010" / "complete.json").write_text("{}")
+    launcher.finish(tmp_path, root, all_50=True)
+    assert calls == [(long, j, 50, j) for j in range(1, 15) if j != 10] + [
+        ("report", long),
+        ("compare", root, long, tmp_path, True),
+    ]
